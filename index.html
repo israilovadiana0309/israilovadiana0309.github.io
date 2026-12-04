@@ -306,7 +306,7 @@ const draw = t => {
 };
 requestAnimationFrame(draw);
 
-/* ---------- Музыка: музыкальная шкатулка (Web Audio, «Jingle Bells», общественное достояние) ---------- */
+/* ---------- Музыка: музыкальная шкатулка (рендер в WAV и воспроизведение через <audio>, «Jingle Bells», общественное достояние) ---------- */
 const NT = {C:0,D:2,E:4,F:5,G:7,A:9,B:11};
 const midi = n => 12*(+n.slice(1)+1) + NT[n[0]];
 const A1 = 'E5:1 E5:1 E5:2 E5:1 E5:1 E5:2 E5:1 G5:1 C5:1.5 D5:.5 E5:4 F5:1 F5:1 F5:1.5 F5:.5 F5:1 E5:1 E5:1 E5:.5 E5:.5 ';
@@ -316,53 +316,51 @@ const EV = []; let bt = 0;
 for (const tok of MEL.split(' ')) { const [n,d] = tok.split(':'); EV.push({t:bt, m:midi(n), d:+d, b:0}); bt += +d; }
 BASS.forEach((n,i) => { EV.push({t:i*4, m:midi(n), d:2, b:1}); EV.push({t:i*4+2, m:midi(n)+7, d:2, b:1}); });
 EV.sort((a,b) => a.t - b.t);
-const LOOP = 68, BEAT = .44;
-let ac, master, timer, loopStart, idx = 0, playing = false;
+const LOOP = 68, BEAT = .44, SR = 22050;
 const hz = m => 440*Math.pow(2,(m-69)/12);
-const initAudio = () => {
-  if (ac) return;
-  ac = new (window.AudioContext || window.webkitAudioContext)();
-  master = ac.createGain(); master.gain.value = 0;
-  const dl = ac.createDelay(), fb = ac.createGain(), lp = ac.createBiquadFilter(), wet = ac.createGain();
-  dl.delayTime.value = .29; fb.gain.value = .3; lp.type = 'lowpass'; lp.frequency.value = 2400; wet.gain.value = .5;
-  master.connect(ac.destination); master.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(wet); wet.connect(ac.destination);
-};
-const voice = (e, t) => {
-  const f = hz(e.m), g = ac.createGain(), len = e.b ? 1.4 : Math.max(.9, e.d*BEAT*2.2), v = e.b ? .07 : .16;
-  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(v,t+.006); g.gain.exponentialRampToValueAtTime(.0001,t+len); g.connect(master);
+const audio = new Audio(); audio.loop = true; audio.preload = 'auto'; audio.setAttribute('playsinline','');
+let ready = false, want = false, playing = false;
+const voice = (ac, out, e, t) => {
+  const f = hz(e.m), g = ac.createGain(), len = e.b ? 1.4 : Math.max(.9, e.d*BEAT*2.2), v = e.b ? .12 : .28;
+  g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(v,t+.006); g.gain.exponentialRampToValueAtTime(.0001,t+len); g.connect(out);
   const parts = e.b ? [[1,'triangle',1]] : [[1,'sine',1],[2.003,'sine',.28],[4.01,'sine',.06]];
   for (const [mul,type,amp] of parts) { const o = ac.createOscillator(), og = ac.createGain(); o.type = type; o.frequency.value = f*mul; og.gain.value = amp; o.connect(og); og.connect(g); o.start(t); o.stop(t+len+.05); }
 };
-const tick = () => {
-  const ahead = ac.currentTime + .35;
-  for (;;) {
-    const e = EV[idx], t = loopStart + e.t*BEAT;
-    if (t > ahead) break;
-    if (t > ac.currentTime - .03) voice(e, t);
-    if (++idx >= EV.length) { idx = 0; loopStart += LOOP*BEAT; }
-  }
+const toWav = buf => {
+  const d = buf.getChannelData(0); let pk = 0; for (let i = 0; i < d.length; i++) pk = Math.max(pk, Math.abs(d[i]));
+  const k = pk ? .92/pk : 1, n = d.length, ab = new ArrayBuffer(44 + n*2), dv = new DataView(ab);
+  const ws = (o,s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o+i, s.charCodeAt(i)); };
+  ws(0,'RIFF'); dv.setUint32(4,36+n*2,true); ws(8,'WAVE'); ws(12,'fmt '); dv.setUint32(16,16,true); dv.setUint16(20,1,true); dv.setUint16(22,1,true);
+  dv.setUint32(24,SR,true); dv.setUint32(28,SR*2,true); dv.setUint16(32,2,true); dv.setUint16(34,16,true); ws(36,'data'); dv.setUint32(40,n*2,true);
+  for (let i = 0; i < n; i++) dv.setInt16(44+i*2, Math.max(-1, Math.min(1, d[i]*k))*32767, true);
+  return new Blob([ab], {type:'audio/wav'});
 };
-const mus = $('#mus');
-const setMusic = on => {
+const render = () => {
   try {
-    initAudio();
-    const now = ac.currentTime;
-    if (on) {
-      ac.resume();
-      if (!playing) { clearInterval(timer); loopStart = now + .2; idx = 0; timer = setInterval(tick, 60); }
-      master.gain.cancelScheduledValues(now); master.gain.setValueAtTime(master.gain.value, now); master.gain.linearRampToValueAtTime(.55, now + 1.2);
-    } else {
-      master.gain.cancelScheduledValues(now); master.gain.setValueAtTime(master.gain.value, now); master.gain.linearRampToValueAtTime(0, now + .5);
-      clearInterval(timer); setTimeout(() => { if (!playing) ac.suspend(); }, 600);
-    }
-    playing = on;
-  } catch (err) { playing = false; }
-  mus.classList.toggle('on', playing);
-  mus.setAttribute('aria-pressed', playing);
-  mus.setAttribute('aria-label', playing ? 'Музыканы өшіру' : 'Музыканы қосу');
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    const oc = new OAC(1, Math.ceil(SR*LOOP*BEAT), SR);
+    const bus = oc.createGain(), dl = oc.createDelay(), fb = oc.createGain(), lp = oc.createBiquadFilter(), wet = oc.createGain();
+    dl.delayTime.value = .29; fb.gain.value = .3; lp.type = 'lowpass'; lp.frequency.value = 2400; wet.gain.value = .5;
+    bus.connect(oc.destination); bus.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(wet); wet.connect(oc.destination);
+    for (const e of EV) voice(oc, bus, e, .05 + e.t*BEAT);
+    const done = buf => { audio.src = URL.createObjectURL(toWav(buf)); ready = true; if (want) play(); };
+    oc.oncomplete = ev => done(ev.renderedBuffer);
+    const p = oc.startRendering(); if (p && p.then) p.then(()=>{}, ()=>{});
+  } catch (x) { console.warn('audio', x); }
+};
+render();
+const mus = $('#mus');
+const ui = () => { mus.classList.toggle('on', playing); mus.setAttribute('aria-pressed', playing); mus.setAttribute('aria-label', playing ? 'Музыканы өшіру' : 'Музыканы қосу'); };
+const play = () => { const p = audio.play(); if (p && p.catch) p.catch(() => { playing = false; want = false; ui(); }); };
+audio.addEventListener('playing', () => { playing = true; ui(); });
+audio.addEventListener('pause', () => { if (!document.hidden) { playing = false; ui(); } });
+const setMusic = on => {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (x) {}
+  want = on;
+  if (on) { playing = true; ui(); if (ready) play(); } else { audio.pause(); playing = false; ui(); }
 };
 mus.addEventListener('click', () => setMusic(!playing));
-document.addEventListener('visibilitychange', () => { if (ac && playing) document.hidden ? ac.suspend() : ac.resume(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (playing) audio.pause(); } else if (want && ready) play(); });
 
 /* ---------- Открытие конверта ---------- */
 const intro = $('#intro'), env = $('#env'), site = $('#site');
